@@ -1,0 +1,138 @@
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/spi/spi.h>
+#include <linux/slab.h>
+
+MODULE_LICENSE("GPL");
+MODULE_AUTHOR("Your Name");
+MODULE_DESCRIPTION("BeagleBone Black SPI Slave Driver");
+#define BUFFER_SIZE 32
+
+// This is the list of compatible devices the driver supports.
+// It directly implements the .id_table concept.
+
+static const struct spi_device_id bbb_spi_slave_id[] = {
+    { .name = "my-vendor,bbb-spi-slave" }, //the name shoukd match the device tree compatible string
+    { }
+};
+MODULE_DEVICE_TABLE(spi, bbb_spi_slave_id); //The MODULE_DEVICE_TABLE macro then takes this specific table and exports its contents for the kernel and other system tools to use.
+
+// This is the private data structure for the driver's state.
+struct bbb_spi_slave_priv {
+    struct spi_device *spi;
+    struct spi_message msg;
+    struct spi_transfer xfer;
+    char rx_buf[BUFFER_SIZE];
+    char tx_buf[BUFFER_SIZE];
+};
+
+static void bbb_spi_slave_complete(void *arg);
+// This is the probe function. It implements the .probe concept.
+
+static int bbb_spi_slave_probe(struct spi_device *spi) {
+    struct bbb_spi_slave_priv *priv;
+    int ret;
+
+    priv = devm_kzalloc(&spi->dev, sizeof(*priv), GFP_KERNEL);
+    if (!priv) {
+        return -ENOMEM;
+    }
+
+    priv->spi = spi;
+    spi_set_drvdata(spi, priv);
+
+    spi_message_init(&priv->msg);
+    priv->xfer.tx_buf = priv->tx_buf;
+    priv->xfer.rx_buf = priv->rx_buf;
+    priv->xfer.len = BUFFER_SIZE;
+    spi_message_add_tail(&priv->xfer, &priv->msg);
+
+    priv->msg.complete = bbb_spi_slave_complete;
+    priv->msg.context = priv;
+
+    // Prepare initial response
+    snprintf(priv->tx_buf, BUFFER_SIZE, "BBB SPI Slave Ready");
+
+    // Queue the first asynchronous transfer
+    ret = spi_async(priv->spi, &priv->msg);
+    if (ret) {
+        dev_err(&spi->dev, "Initial spi_async() failed with status %d\n", ret);
+        return ret;
+    }
+
+    dev_info(&spi->dev, "SPI Slave driver probed successfully.\n");
+    return 0;
+}
+
+
+// This is the remove function. It implements the .remove concept.
+static int bbb_spi_slave_remove(struct spi_device *spi) {
+    struct bbb_spi_slave_priv *priv = spi_get_drvdata(spi);
+
+    // Abort any pending transfers
+    spi_slave_abort(spi);
+
+    dev_info(&spi->dev, "SPI Slave driver removed.\n");
+    return 0;
+}
+
+// This is the main structure that registers the driver with the kernel.
+// It links all the pieces together as described in the text.
+static struct spi_driver bbb_spi_slave_driver = {
+    .driver = {
+        .name = "my-bbb-spi-slave-driver",
+        .owner = THIS_MODULE,
+    },
+    .id_table = bbb_spi_slave_id,  
+    .probe = bbb_spi_slave_probe,     
+    .remove = bbb_spi_slave_remove,   
+};
+
+
+//It is the "wake-up" call from the hardware that says, "A transaction has just finished; now it's your turn to process the results and get ready for the next one."
+static void bbb_spi_slave_complete(void *arg) {
+    struct bbb_spi_slave_priv *priv = arg;
+    int status;
+
+    status = priv->msg.status;
+    if (status) {
+        dev_err(&priv->spi->dev, "SPI transaction failed with status %d\n", status);
+        return; // Do not re-queue on error
+    }
+
+    // Process received data and prepare response
+    dev_info(&priv->spi->dev, "Received: '%s'\n", priv->rx_buf);
+    
+    // Example: Echo the received data back, but reversed
+    int i;
+    for (i = 0; i < BUFFER_SIZE; i++) {
+        if (priv->rx_buf[i] == 0) break; // Stop at null terminator
+        priv->tx_buf[i] = priv->rx_buf[i];
+    }
+    // Simple response for demonstration
+    snprintf(priv->tx_buf, BUFFER_SIZE, "ACK from BBB");
+
+
+    // Re-queue the message to be ready for the next transfer
+    status = spi_async(priv->spi, &priv->msg);
+    if (status) {
+        dev_err(&priv->spi->dev, "spi_async() failed with status %d\n", status);
+    }
+}
+
+
+static int __init bbb_spi_slave_init(void)
+{
+    // Register the SPI driver
+    return spi_register_driver(&bbb_spi_slave_driver);
+}
+
+static void __exit bbb_spi_slave_exit(void)
+{
+    // Unregister the SPI driver
+    spi_unregister_driver(&bbb_spi_slave_driver);
+}
+
+// Manually specify the module's entry and exit points
+module_init(bbb_spi_slave_init);
+module_exit(bbb_spi_slave_exit); 
